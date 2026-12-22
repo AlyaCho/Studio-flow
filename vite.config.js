@@ -5,5 +5,5 @@ export default defineConfig({
   base: '/Studio-flow/',
   plugins: [react()],
   // Relative asset paths make the site work on GitHub Pages project URLs.
-  base: './'
+  base: '/Studio-flow/',
 });
