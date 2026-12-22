@@ -12,6 +12,7 @@ const AI_API_URL = "https://studio-flow-api.alinapavlova017.workers.dev/generate
 const kinds = [
   { id: "cards", name: "Карточки товаров", short: "Карточки", icon: Layers3, desc: "Продающие изображения для маркетплейсов", tone: "rose" },
   { id: "preview", name: "Превью", short: "Превью", icon: Aperture, desc: "Обложки для видео и публикаций", tone: "lavender" },
+  { id: "logo", name: "Логотипы", short: "Логотипы", icon: Aperture, desc: "Узнаваемая визуальная идентичность", tone: "sand" },
   { id: "avatar", name: "Аватарки", short: "Аватарки", icon: ImagePlus, desc: "Запоминающийся образ бренда", tone: "sand" },
   { id: "banner", name: "Баннеры", short: "Баннеры", icon: FileImage, desc: "Горизонтальные рекламные макеты", tone: "blue" },
   { id: "business", name: "Визитки", short: "Визитки", icon: Grid2X2, desc: "Цифровые и печатные визитки", tone: "green" }
@@ -45,6 +46,11 @@ function App() {
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
   const [uploaded, setUploaded] = useState([]);
+  const [outputCount, setOutputCount] = useState("1");
+  const [cardPrompts, setCardPrompts] = useState(["", "", "", "", "", "", ""]);
+  const [generatedImages, setGeneratedImages] = useState([]);
+  const [selectedImage, setSelectedImage] = useState(0);
+  const [editPrompt, setEditPrompt] = useState("");
   const [step, setStep] = useState(0);
   const [running, setRunning] = useState(false);
   const [styleName, setStyleName] = useState("Нежный минимализм");
@@ -66,7 +72,8 @@ function App() {
 
   function createProject() {
     setProject(null); setTitle(""); setBrief(""); setUploaded([]); setStep(0);
-    setKind("cards"); setPage("create"); setMenuOpen(false);
+    setKind("cards"); setOutputCount("1"); setCardPrompts(["", "", "", "", "", "", ""]);
+    setGeneratedImages([]); setSelectedImage(0); setEditPrompt(""); setPage("create"); setMenuOpen(false);
   }
   function saveProject(status = "Черновик") {
     const name = title.trim() || "Новый проект";
@@ -78,52 +85,131 @@ function App() {
   }
   function openProject(p) {
     setProject(p); setTitle(p.title); setKind(kinds.find(k => k.name === p.type)?.id || "cards");
-    setBrief(""); setUploaded([]); setStep(5); setPage("editor");
+    setBrief(""); setUploaded([]); setGeneratedImages([]); setSelectedImage(0); setStep(5); setPage("editor");
   }
-  function addFiles(e) {
-    const arr = Array.from(e.target.files || []).map(file => ({ name: file.name, url: URL.createObjectURL(file) }));
-    setUploaded(prev => [...prev, ...arr]);
+  async function shrinkDataUrl(dataUrl) {
+    const image = new Image();
+    image.src = dataUrl;
+    await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+    const scale = Math.min(1, 480 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  }
+  async function fileToModelData(file) {
+    const sourceUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.src = sourceUrl;
+    await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+    const scale = Math.min(1, 480 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+    URL.revokeObjectURL(sourceUrl);
+    return dataUrl;
+  }
+  async function addFiles(e) {
+    const files = Array.from(e.target.files || []).filter(file => file.type.startsWith("image/"));
+    try {
+      const arr = await Promise.all(files.map(async file => ({
+        name: file.name,
+        url: URL.createObjectURL(file),
+        dataUrl: await fileToModelData(file)
+      })));
+      setUploaded(prev => [...prev, ...arr].slice(0, 4));
+      if (files.length > 4) setToast("Можно добавить максимум 4 изображения");
+    } catch (error) {
+      setToast("Не удалось прочитать одно из изображений");
+    }
+    e.target.value = "";
   }
 async function startFlow() {
   if (!title.trim()) { setToast("Добавь название проекта"); return; }
   if (!brief.trim()) { setToast("Опиши идею для генерации"); return; }
 
+  const total = Math.max(1, Math.min(7, Number(outputCount) || 1));
   setRunning(true);
+  setGeneratedImages([]);
+  setSelectedImage(0);
   setStep(1);
+  const results = [];
 
   try {
-    setStep(2);
+    for (let i = 0; i < total; i++) {
+      setStep(Math.min(4, 1 + Math.floor((i / total) * 4)));
+      const individual = kind === "cards" && cardPrompts[i]?.trim()
+        ? ` Содержание именно этой карточки: ${cardPrompts[i].trim()}.`
+        : "";
+      const prompt = `${selectedKind.name}. ${brief}. Стиль: ${styleName}.${individual} Создай законченный профессиональный дизайн. Важны аккуратная композиция, качественный свет, чистая типографика и визуальная иерархия. Не добавляй случайные надписи и водяные знаки.`;
+      const response = await fetch(AI_API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          width: kind === "preview" || kind === "banner" ? 1024 : 1024,
+          height: kind === "preview" || kind === "banner" ? 576 : 1024,
+          ...(uploaded.length ? { imageBase64s: uploaded.map(file => file.dataUrl), mimeType: "image/jpeg" } : {})
+        })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || `Ошибка сервера (${response.status})`);
+      results.push({ id: `${Date.now()}-${i}`, imageBase64: data.imageBase64, mimeType: data.mimeType || "image/png", prompt, label: `Вариант ${i + 1}` });
+      setGeneratedImages([...results]);
+    }
+    setToast(`Готово! Создано изображений: ${results.length}`);
+    saveProject("Готово");
+    setPage("editor");
+  } catch (err) {
+    console.error(err);
+    setToast("Не удалось создать изображение: " + err.message);
+    if (results.length || uploaded.length) setPage("editor");
+  } finally {
+    setStep(5);
+    setRunning(false);
+  }
+}
+async function editCurrentImage() {
+  if (!editPrompt.trim()) { setToast("Напиши, что нужно изменить"); return; }
+  const current = generatedImages[selectedImage];
+  const source = current?.imageBase64 || uploaded[0]?.dataUrl;
+  if (!source) { setToast("Сначала создай изображение или загрузи исходное фото"); return; }
+  setRunning(true);
+  try {
+    const smallSource = await shrinkDataUrl(source);
     const response = await fetch(AI_API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        prompt: `${selectedKind.name}. ${brief}. Стиль: ${styleName}`,
+        prompt: `Отредактируй исходное изображение согласно инструкции. Сохрани важные объекты и их особенности, если пользователь не просит их менять. ${editPrompt.trim()}`,
+        imageBase64: smallSource,
+        mimeType: "image/jpeg",
         width: 1024,
         height: 1024
       })
     });
-
-    setStep(4);
     const data = await response.json();
-
-    if (!data.ok) throw new Error(data.error || "Ошибка генерации");
-
-    setToast("Картинка сгенерирована!");
-    console.log("Base64 картинки:", data.imageBase64);
-
-    const img = new Image();
-    img.src = `data:${data.mimeType};base64,${data.imageBase64}`;
-    img.style.maxWidth = "300px";
-    document.body.appendChild(img);
-
+    if (!response.ok || !data.ok) throw new Error(data.error || `Ошибка сервера (${response.status})`);
+    const updated = { id: `${Date.now()}`, imageBase64: data.imageBase64, mimeType: data.mimeType || "image/png", prompt: editPrompt, label: "Изменённый вариант" };
+    setGeneratedImages(prev => [...prev, updated]);
+    setSelectedImage(generatedImages.length);
+    setEditPrompt("");
+    setToast("Изменённый вариант готов");
   } catch (err) {
-    console.error(err);
-    setToast("Ошибка: " + err.message);
+    setToast("Не удалось изменить изображение: " + err.message);
   } finally {
-    setStep(5);
     setRunning(false);
-    setPage("editor");
   }
+}
+function downloadImage(item, index) {
+  if (!item?.imageBase64) return;
+  const link = document.createElement("a");
+  link.href = `data:${item.mimeType || "image/png"};base64,${item.imageBase64}`;
+  link.download = `studio-flow-${index + 1}.png`;
+  link.click();
 }
   function exportText() {
     const content = `${headline}\n${subline}\n\nПроект: ${title || "Studio Flow"}`;
@@ -205,26 +291,42 @@ async function startFlow() {
             <input id="project-title" className="field" value={title} onChange={e => setTitle(e.target.value)} placeholder="Например, Карточка новой коллекции"/>
             <label className="field-label" htmlFor="project-brief">ОПИШИ СВОЮ ИДЕЮ</label>
             <textarea id="project-brief" className="field textarea" value={brief} onChange={e => setBrief(e.target.value)} placeholder="Что за продукт или бренд? Какое настроение нужно передать? Для кого создаём дизайн?"/>
+            <label className="field-label" htmlFor="output-count">КОЛИЧЕСТВО ИЗОБРАЖЕНИЙ</label>
+            <div className="select-wrap"><select id="output-count" value={outputCount} onChange={e => setOutputCount(e.target.value)}>
+              {(kind === "cards" ? [1, 3, 5, 7] : [1, 2, 3, 4]).map(n => <option key={n} value={n}>{n} {n === 1 ? "изображение" : "изображения"}</option>)}
+            </select><ChevronDown size={16}/></div>
+            {kind === "cards" && Number(outputCount) > 1 && <div className="individual-prompts"><label className="field-label">ОПИСАНИЕ КАЖДОЙ КАРТОЧКИ</label>
+              {Array.from({ length: Number(outputCount) }, (_, i) => <div key={i}><span className="prompt-number">Карточка {i + 1}</span><textarea className="field textarea short" value={cardPrompts[i] || ""} onChange={e => setCardPrompts(prev => prev.map((v, j) => j === i ? e.target.value : v))} placeholder={[
+                "Например: главное фото товара на светлом фоне",
+                "Покажи преимущества и особенности товара",
+                "Добавь инфографику с ключевыми характеристиками",
+                "Покажи товар в использовании",
+                "Сделай акцент на материалах и деталях",
+                "Покажи размеры и комплектацию",
+                "Финальная имиджевая карточка"
+              ][i]}/></div>)}
+            </div>}
             <div className="upload-zone" onClick={() => fileRef.current?.click()}><input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={addFiles}/><div className="upload-icon"><CloudUpload size={21}/></div><b>Добавить изображения</b><span>Фотографии товара, логотипы или референсы</span><small>JPG, PNG, WEBP</small></div>
             {uploaded.length > 0 && <div className="uploaded-list">{uploaded.map((f,i) => <div className="uploaded" key={i}><img src={f.url}/><span>{f.name}</span><button onClick={() => setUploaded(prev => prev.filter((_,j)=>j!==i))}><X size={14}/></button></div>)}</div>}
           </div>
           <aside className="side-panel">
             <div className="side-panel-head"><span className="eyebrow">ТВОЙ ПРОЕКТ</span><span className="live-dot">● Черновик</span></div>
             <div className="preview-cover"><div className="cover-top">STUDIO FLOW <span>CREATIVE / 01</span></div><div className="cover-art"><div className="cover-orb"></div><div className="cover-card"><small>DESIGN CONCEPT</small><b>{title || "Новая идея"}</b><span>{selectedKind.name}</span></div></div><div className="cover-bottom">IDEAS INTO FORM <span>2026</span></div></div>
-            <div className="summary-row"><span>Формат</span><b>{selectedKind.name}</b></div><div className="summary-row"><span>Изображения</span><b>{uploaded.length} файлов</b></div>
+            <div className="summary-row"><span>Формат</span><b>{selectedKind.name}</b></div><div className="summary-row"><span>Исходные фото</span><b>{uploaded.length} файлов</b></div><div className="summary-row"><span>На генерацию</span><b>{outputCount} шт.</b></div>
             <div className="privacy-note"><Sparkles size={16}/><span>На следующих этапах ты сможешь менять стиль, текст и композицию.</span></div>
-            <button className="primary-btn full" onClick={startFlow} disabled={running}>{running ? <><span className="spinner"/> Подготавливаем проект...</> : <><WandSparkles size={17}/> Запустить конвейер <ArrowUpRight size={16}/></>}</button>
-            <div className="fine-print">Сейчас работает демонстрационный режим. Подключение AI-моделей — следующий этап.</div>
+            <button className="primary-btn full" onClick={startFlow} disabled={running}>{running ? <><span className="spinner"/> Генерируем изображения...</> : <><WandSparkles size={17}/> Создать с помощью AI <ArrowUpRight size={16}/></>}</button>
+            <div className="fine-print">Генерация выполняется через подключённый Cloudflare AI. Каждое изображение — отдельный запрос.</div>
           </aside>
         </div>
-        {running && <div className="progress-panel"><div className="progress-top"><b>Подготовка проекта</b><span>{Math.round(step/5*100)}%</span></div><div className="progress-track"><div style={{width:`${step/5*100}%`}}/></div><div className="progress-steps">{steps.slice(0,5).map((s,i)=><span className={i<=step?"done":""} key={s[0]}>{i<step?<Check size={13}/>:i+1} {s[1]}</span>)}</div></div>}
+        {running && <div className="progress-panel"><div className="progress-top"><b>Генерация изображений</b><span>{Math.round(step/5*100)}%</span></div><div className="progress-track"><div style={{width:`${step/5*100}%`}}/></div><div className="progress-steps">{steps.slice(0,5).map((s,i)=><span className={i<=step?"done":""} key={s[0]}>{i<step?<Check size={13}/>:i+1} {s[1]}</span>)}</div></div>}
       </div>}
 
       {page === "editor" && <div className="content page-content">
         <button className="back-link" onClick={() => setPage("projects")}><ChevronLeft size={17}/> К проектам</button>
         <div className="editor-heading"><div><div className="eyebrow">РАБОЧАЯ ОБЛАСТЬ</div><h1>{title || project?.title || "Новый проект"}<span className="title-dot">.</span></h1><p className="lead">Настрой визуальную концепцию и текст макета.</p></div><button className="outline-btn" onClick={() => saveProject("Готово")}><Check size={16}/> Сохранить</button></div>
         <div className="editor-layout">
-          <div className="editor-preview-wrap"><div className="canvas-toolbar"><span>ПРЕДПРОСМОТР · 01</span><span>100% <Ellipsis size={16}/></span></div><div className="design-canvas" style={{"--accent":accent}}><div className="canvas-kicker">STUDIO FLOW <span>COLLECTION / 2026</span></div><div className="canvas-art"><div className="canvas-sun"></div><div className="canvas-object"><div className="object-neck"/><div className="object-body"/></div><div className="canvas-side-note">A LITTLE<br/>MORE BEAUTY</div></div><div className="canvas-copy"><h2>{headline.split("\n").map((l,i)=><React.Fragment key={i}>{l}{i===0&&<br/>}</React.Fragment>)}</h2><p>{subline}</p></div><div className="canvas-footer"><span>DESIGNED WITH CARE</span><span>01 — 05</span></div></div><div className="canvas-caption"><span><span className="tiny-dot"/> Черновой макет</span><span>Изменения сохраняются в проекте</span></div></div>
+          <div className="editor-preview-wrap"><div className="canvas-toolbar"><span>{generatedImages.length ? `РЕЗУЛЬТАТЫ AI · ${generatedImages.length}` : "ПРЕДПРОСМОТР · 01"}</span><span>{generatedImages.length ? `${selectedImage + 1} / ${generatedImages.length}` : "100%"}</span></div>
+            {generatedImages.length > 0 ? <><div className="result-main"><img src={`data:${generatedImages[selectedImage]?.mimeType || "image/png"};base64,${generatedImages[selectedImage]?.imageBase64}`} alt="Результат генерации Studio Flow"/><button className="result-download" onClick={() => downloadImage(generatedImages[selectedImage], selectedImage)}><Download size={16}/> Скачать</button></div><div className="result-thumbs">{generatedImages.map((item, i) => <button key={item.id} className={selectedImage === i ? "result-thumb selected" : "result-thumb"} onClick={() => setSelectedImage(i)}><img src={`data:${item.mimeType};base64,${item.imageBase64}`} alt={item.label}/><span>{item.label}</span></button>)}</div></> : <><div className="design-canvas" style={{"--accent":accent}}><div className="canvas-kicker">STUDIO FLOW <span>COLLECTION / 2026</span></div><div className="canvas-art"><div className="canvas-sun"></div><div className="canvas-object"><div className="object-neck"/><div className="object-body"/></div><div className="canvas-side-note">A LITTLE<br/>MORE BEAUTY</div></div><div className="canvas-copy"><h2>{headline.split("\n").map((l,i)=><React.Fragment key={i}>{l}{i===0&&<br/>}</React.Fragment>)}</h2><p>{subline}</p></div><div className="canvas-footer"><span>DESIGNED WITH CARE</span><span>01 — 05</span></div></div><div className="canvas-caption"><span><span className="tiny-dot"/> Макет проекта</span><span>Здесь появятся результаты генерации</span></div></>}</div>
           <div className="edit-panel"><div className="edit-panel-title"><div><div className="eyebrow">НАСТРОЙКИ</div><h3>Твой дизайн</h3></div><button className="icon-btn"><Settings2 size={18}/></button></div>
             <label className="field-label">ВИЗУАЛЬНОЕ НАПРАВЛЕНИЕ</label><div className="select-wrap"><select value={styleName} onChange={e=>setStyleName(e.target.value)}><option>Нежный минимализм</option><option>Редакционная эстетика</option><option>Современная классика</option><option>Яркий акцент</option></select><ChevronDown size={16}/></div>
             <label className="field-label">АКЦЕНТНЫЙ ЦВЕТ</label><div className="color-row">{["#c98f91","#b8a7c9","#b8aa8e","#78958a","#6d829a","#252525"].map(c=><button key={c} className={accent===c?"color-swatch chosen":"color-swatch"} style={{background:c}} onClick={()=>setAccent(c)}/>)}</div>
@@ -232,7 +334,10 @@ async function startFlow() {
             <label className="field-label" htmlFor="subline">ПОДЗАГОЛОВОК</label><input id="subline" className="field" value={subline} onChange={e=>setSubline(e.target.value)}/>
             <button className="outline-btn full" onClick={()=>setToast("Редактирование сохранено локально")}><Check size={16}/> Применить изменения</button>
             <button className="primary-btn full" onClick={exportText}><Download size={17}/> Экспортировать текст</button>
-            <div className="privacy-note"><CircleHelp size={16}/><span>В этой версии редактируются текст и цвет. Визуальный редактор и экспорт изображений добавим на следующем этапе.</span></div>
+            <label className="field-label" htmlFor="edit-prompt">ДОРАБОТАТЬ ИЗОБРАЖЕНИЕ ЧЕРЕЗ AI</label>
+            <textarea id="edit-prompt" className="field textarea short" value={editPrompt} onChange={e => setEditPrompt(e.target.value)} placeholder="Например: замени фон на светлый интерьер, сохрани сам товар без изменений..."/>
+            <button className="outline-btn full" onClick={editCurrentImage} disabled={running}><WandSparkles size={16}/> {running ? "Обрабатываем..." : "Применить изменения через AI"}</button>
+            <div className="privacy-note"><CircleHelp size={16}/><span>AI-редактирование отправляет выбранный результат обратно в модель как исходное изображение. Текстовые элементы внутри изображения модель может воспроизводить неточно.</span></div>
           </div>
         </div>
         <div className="pipeline-strip"><div className="eyebrow">ЭТАПЫ КОНВЕЙЕРА</div><div className="pipeline-items">{steps.map((s,i)=><button key={s[0]} onClick={()=>setToast(i===0?"Исходные данные проекта":`Этап «${s[1]}» будет подключён к AI-конвейеру`)} className={i===5?"pipeline-current":""}><span>{i+1}</span><b>{s[1]}</b><small>{i===5?"Текущий этап":"Открыть этап"}</small></button>)}</div></div>
