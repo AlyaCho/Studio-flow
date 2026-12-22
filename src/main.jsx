@@ -6,7 +6,8 @@ import {
   FolderOpen, Grid2X2, ImagePlus, LayoutDashboard, Layers3, Menu, Plus,
   Search, Settings2, Sparkles, WandSparkles, X, Zap
 } from "lucide-react";
-import "./style.css";
+import "./style.css"; 
+const AI_API_URL = "https://studio-flow-api.alinapavlova017.workers.dev/generate";
 
 const kinds = [
   { id: "cards", name: "Карточки товаров", short: "Карточки", icon: Layers3, desc: "Продающие изображения для маркетплейсов", tone: "rose" },
@@ -83,15 +84,47 @@ function App() {
     const arr = Array.from(e.target.files || []).map(file => ({ name: file.name, url: URL.createObjectURL(file) }));
     setUploaded(prev => [...prev, ...arr]);
   }
-  function startFlow() {
-    if (!title.trim()) { setToast("Добавь название проекта"); return; }
-    setRunning(true); setStep(1);
-    let n = 1;
-    const timer = setInterval(() => {
-      n += 1; setStep(Math.min(n, 5));
-      if (n >= 5) { clearInterval(timer); setRunning(false); setPage("editor"); saveProject("Черновик"); }
-    }, 650);
+async function startFlow() {
+  if (!title.trim()) { setToast("Добавь название проекта"); return; }
+  if (!brief.trim()) { setToast("Опиши идею для генерации"); return; }
+
+  setRunning(true);
+  setStep(1);
+
+  try {
+    setStep(2);
+    const response = await fetch(AI_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: `${selectedKind.name}. ${brief}. Стиль: ${styleName}`,
+        width: 1024,
+        height: 1024
+      })
+    });
+
+    setStep(4);
+    const data = await response.json();
+
+    if (!data.ok) throw new Error(data.error || "Ошибка генерации");
+
+    setToast("Картинка сгенерирована!");
+    console.log("Base64 картинки:", data.imageBase64);
+
+    const img = new Image();
+    img.src = `data:${data.mimeType};base64,${data.imageBase64}`;
+    img.style.maxWidth = "300px";
+    document.body.appendChild(img);
+
+  } catch (err) {
+    console.error(err);
+    setToast("Ошибка: " + err.message);
+  } finally {
+    setStep(5);
+    setRunning(false);
+    setPage("editor");
   }
+}
   function exportText() {
     const content = `${headline}\n${subline}\n\nПроект: ${title || "Studio Flow"}`;
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
